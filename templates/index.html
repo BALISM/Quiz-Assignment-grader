@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quiz Grader — AI Assignment & MCQ Marker</title>
+    <meta name="description" content="AI-powered quiz and assignment grading tool. Upload scanned answer sheets, auto-extract marks, and fill Excel rosters automatically.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
+</head>
+<body>
+
+<div class="bg-canvas">
+    <div class="bg-orb bg-orb--1"></div>
+    <div class="bg-orb bg-orb--2"></div>
+    <div class="bg-orb bg-orb--3"></div>
+</div>
+
+<div class="app-shell">
+
+    <header class="app-header">
+        <div class="app-badge">
+            <span class="app-badge__dot"></span>
+            AI-Powered Grading
+        </div>
+        <h1 class="app-title">Quiz Grader</h1>
+        <p class="app-subtitle">
+            Upload your roster Excel and a photo of marked assignments —
+            we'll read every roll number and fill in the grades automatically.
+        </p>
+    </header>
+
+    <!-- ══════════════ MODE TOGGLE ══════════════ -->
+    <div class="mode-toggle" id="modeToggle">
+        <button type="button" class="mode-btn active" id="modeBtnAssignment">
+            <span class="mode-btn__icon">📝</span>
+            <span class="mode-btn__text">Assignment Marks</span>
+        </button>
+        <button type="button" class="mode-btn" id="modeBtnMcq">
+            <span class="mode-btn__icon">📋</span>
+            <span class="mode-btn__text">Quiz MCQ Marking</span>
+        </button>
+    </div>
+
+    <!-- ══════════════ ASSIGNMENT MODE STEPS ══════════════ -->
+    <div class="steps-bar">
+        <div class="step-item active" data-step="0">
+            <div class="step-circle">1</div>
+            <span class="step-label">Upload</span>
+        </div>
+        <div class="step-item" data-step="1">
+            <div class="step-circle">2</div>
+            <span class="step-label">Extract</span>
+        </div>
+        <div class="step-item" data-step="2">
+            <div class="step-circle">3</div>
+            <span class="step-label">Confirm</span>
+        </div>
+        <div class="step-item" data-step="3">
+            <div class="step-circle">4</div>
+            <span class="step-label">Done</span>
+        </div>
+    </div>
+
+    <!-- ══════════════ MCQ MODE STEPS ══════════════ -->
+    <div class="mcq-steps-bar steps-bar hidden">
+        <div class="mcq-step-item step-item active" data-step="0">
+            <div class="step-circle">1</div>
+            <span class="step-label">Upload PDF</span>
+        </div>
+        <div class="mcq-step-item step-item" data-step="1">
+            <div class="step-circle">2</div>
+            <span class="step-label">AI Processing</span>
+        </div>
+        <div class="mcq-step-item step-item" data-step="2">
+            <div class="step-circle">3</div>
+            <span class="step-label">Review</span>
+        </div>
+        <div class="mcq-step-item step-item" data-step="3">
+            <div class="step-circle">4</div>
+            <span class="step-label">Done</span>
+        </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════ -->
+    <!-- ══════════════ ASSIGNMENT MODE FORM ══════════════ -->
+    <!-- ══════════════════════════════════════════════════ -->
+    <div id="assignmentMode">
+        <div class="main-card">
+            <form id="uploadForm">
+
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon">📊</span>
+                        Roster Excel
+                    </div>
+                    <p class="section-hint">Upload your class roster (.xlsx) — a different file each time is fine. Roll numbers should be in column B, names in column C.</p>
+                    <div class="dropzone dropzone--excel" id="excelZone">
+                        <input type="file" id="excel" accept=".xlsx,.xlsm" required>
+                        <div class="dropzone__placeholder">
+                            <span class="dropzone__icon">📁</span>
+                            <div class="dropzone__title">Drop your Excel roster here</div>
+                            <div class="dropzone__subtitle">or click to browse · .xlsx / .xlsm</div>
+                        </div>
+                        <div class="dropzone__file" id="excelFileName"></div>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon">📷</span>
+                        Assignment Photos (Supports Multi-Page)
+                    </div>
+                    <p class="section-hint">Select one or more clear photos of the handwritten marks sheet columns.</p>
+                    <div class="dropzone" id="imageZone">
+                        <input type="file" id="image" accept="image/*" multiple required>
+                        <div class="dropzone__placeholder">
+                            <span class="dropzone__icon">🖼️</span>
+                            <div class="dropzone__title">Drop your assignment photo(s) here</div>
+                            <div class="dropzone__subtitle">or click to browse · JPG, PNG, WEBP · Select multiple pages</div>
+                        </div>
+                        <div id="imagePreviewGrid" class="image-preview-grid hidden"></div>
+                        <div class="dropzone__file" id="imageFileName"></div>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon">📝</span>
+                        Target Column
+                    </div>
+                    <p class="section-hint">Which assignment column in the Excel sheet should receive these marks?</p>
+                    <div class="select-wrapper">
+                        <select id="column">
+                            <option value="E">E — Assignment 1</option>
+                            <option value="F">F — Assignment 2</option>
+                            <option value="G">G — Assignment 3</option>
+                            <option value="H">H — Assignment 4</option>
+                            <option value="custom">Other — enter your own column</option>
+                        </select>
+                    </div>
+                    <div class="custom-column hidden" id="customColumnWrap">
+                        <label class="custom-column__label" for="customColumn">Your column letter</label>
+                        <input type="text" id="customColumn" class="custom-column__input"
+                               placeholder="e.g. J, K, AA" maxlength="3" autocomplete="off">
+                        <p class="custom-column__hint">Type any Excel column letter — not limited to E through H.</p>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn-primary" id="submitBtn">
+                    <span class="btn-content">
+                        <span class="spinner"></span>
+                        <span class="btn-text">Extract &amp; Update Excel</span>
+                    </span>
+                </button>
+
+            </form>
+        </div>
+
+        <div id="resultPanel" class="results-panel"></div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════ -->
+    <!-- ══════════════ MCQ QUIZ MODE FORM ════════════════ -->
+    <!-- ══════════════════════════════════════════════════ -->
+    <div id="mcqMode" class="hidden">
+        <div class="main-card main-card--mcq">
+            <div class="mcq-card-badge">
+                <span class="mcq-card-badge__icon">🤖</span>
+                Auto MCQ Checker
+            </div>
+
+            <form id="mcqForm">
+
+                <!-- PDF Upload -->
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon section-label__icon--pdf">📄</span>
+                        Scanned Class Test PDF
+                    </div>
+                    <p class="section-hint">Upload a scanned PDF of the entire class test — one page per student. Each student's bubbled/circled MCQ answers will be read automatically.</p>
+                    <div class="dropzone dropzone--pdf" id="mcqPdfZone">
+                        <input type="file" id="mcqPdf" accept=".pdf" required>
+                        <div class="dropzone__placeholder">
+                            <span class="dropzone__icon">📑</span>
+                            <div class="dropzone__title">Drop the scanned PDF here</div>
+                            <div class="dropzone__subtitle">or click to browse · .pdf · one page per student</div>
+                        </div>
+                        <div class="dropzone__file" id="mcqPdfFileName"></div>
+                    </div>
+                </div>
+
+                <!-- Excel Upload -->
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon">📊</span>
+                        Roster Excel
+                    </div>
+                    <p class="section-hint">Same roster file. Must have a <strong>"Quiz"</strong> sheet with roll numbers in column B, names in column C (from row 5).</p>
+                    <div class="dropzone dropzone--excel" id="mcqExcelZone">
+                        <input type="file" id="mcqExcel" accept=".xlsx,.xlsm" required>
+                        <div class="dropzone__placeholder">
+                            <span class="dropzone__icon">📁</span>
+                            <div class="dropzone__title">Drop your Excel roster here</div>
+                            <div class="dropzone__subtitle">or click to browse · .xlsx / .xlsm · must have "Quiz" sheet</div>
+                        </div>
+                        <div class="dropzone__file" id="mcqExcelFileName"></div>
+                    </div>
+                </div>
+
+                <!-- Answer Key -->
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon section-label__icon--key">🔑</span>
+                        Answer Key
+                    </div>
+                    <p class="section-hint">Enter the correct answers. Each correct answer = 1 mark.</p>
+                    <div class="answer-key-wrap">
+                        <textarea id="answerKeyInput" class="answer-key-textarea" rows="4"
+                                  placeholder="Enter answers like:&#10;1:A, 2:B, 3:C, 4:D, 5:A&#10;&#10;Or just: A, B, C, D, A&#10;&#10;Or one per line:&#10;1:A&#10;2:B&#10;3:C"></textarea>
+                        <div class="answer-key-count" id="answerKeyCount"></div>
+                    </div>
+                </div>
+
+                <!-- Target Column -->
+                <div class="form-section">
+                    <div class="section-label">
+                        <span class="section-label__icon">📝</span>
+                        Target Column (Quiz Sheet)
+                    </div>
+                    <p class="section-hint">Which column in the <strong>Quiz</strong> sheet should receive the auto-graded marks?</p>
+                    <div class="select-wrapper">
+                        <select id="mcqColumn">
+                            <option value="E">E — Quiz 1</option>
+                            <option value="F">F — Quiz 2</option>
+                            <option value="G">G — Quiz 3</option>
+                            <option value="H">H — Quiz 4</option>
+                            <option value="custom">Other — enter your own column</option>
+                        </select>
+                    </div>
+                    <div class="custom-column hidden" id="mcqCustomColumnWrap">
+                        <label class="custom-column__label" for="mcqCustomColumn">Your column letter</label>
+                        <input type="text" id="mcqCustomColumn" class="custom-column__input"
+                               placeholder="e.g. J, K, AA" maxlength="3" autocomplete="off">
+                    </div>
+                </div>
+
+                <button type="submit" class="btn-primary btn-primary--mcq" id="mcqSubmitBtn">
+                    <span class="btn-content">
+                        <span class="spinner"></span>
+                        <span class="btn-text">Grade MCQ Quiz</span>
+                    </span>
+                </button>
+
+            </form>
+        </div>
+
+        <div id="mcqResultPanel" class="results-panel"></div>
+    </div>
+
+    <footer class="app-footer">
+        Powered by <span>Gemini AI</span> · Reads handwriting · Marks MCQs · Matches roll numbers · Fills your Excel
+    </footer>
+
+</div>
+
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+<script src="{{ url_for('static', filename='js/mcq.js') }}"></script>
+</body>
+</html>

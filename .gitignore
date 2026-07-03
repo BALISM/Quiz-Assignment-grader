@@ -1,0 +1,19 @@
+# Environments
+venv/
+env/
+.env
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# User uploads and outputs
+uploads/
+output/
+extracted_marks.json
+
+# System files
+.DS_Store
+Thumbs.db
