@@ -202,13 +202,45 @@
     return div.innerHTML;
   }
 
+  function normalizeRollNo(value) {
+    if (!value) return '';
+    return String(value)
+      .trim()
+      .toUpperCase()
+      .replace(/\s*-\s*/g, '-')
+      .replace(/\s+/g, '');
+  }
+
+  function rollsMatch(extracted, roster) {
+    const normExtracted = normalizeRollNo(extracted);
+    const normRoster = normalizeRollNo(roster);
+    if (!normExtracted || !normRoster) return false;
+    if (normExtracted === normRoster) return true;
+    if (normExtracted.includes(normRoster) || normRoster.includes(normExtracted)) return true;
+
+    const extractedParts = normExtracted.split('-');
+    const rosterParts = normRoster.split('-');
+    if (extractedParts.length === 2 && rosterParts.length === 2) {
+      if (extractedParts[0] === rosterParts[0]) {
+        if (
+          extractedParts[1] === rosterParts[1] ||
+          extractedParts[1].includes(rosterParts[1]) ||
+          rosterParts[1].includes(extractedParts[1])
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function checkEntryStatus(entry) {
-    const roll = (entry.roll_no || '').trim().toUpperCase();
+    const roll = normalizeRollNo(entry.roll_no || '');
     const name = (entry.name || '').trim().toUpperCase();
 
     if (!roll && !name) return { matched: false, type: 'empty' };
 
-    if (roll && rosterRolls.includes(roll)) {
+    if (roll && rosterRolls.some((r) => rollsMatch(roll, r))) {
       return { matched: true, type: 'roll_no' };
     }
 
@@ -340,7 +372,7 @@
       return;
     }
 
-    rosterRolls = (result.roster_entries?.rolls || []).map(r => String(r).toUpperCase().trim());
+    rosterRolls = (result.roster_entries?.rolls || []).map((r) => normalizeRollNo(r));
     rosterNames = (result.roster_entries?.names || []).map(n => String(n).toUpperCase().trim());
     selectedColumnLetter = result.column_letter || '';
     excelFileNameStr = result.excel_name || '';

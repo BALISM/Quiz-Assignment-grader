@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 from openpyxl import load_workbook
 
@@ -8,6 +9,9 @@ ROLL_COL = 2
 NAME_COL = 3
 FIRST_DATA_ROW = 5
 MAX_COLUMN = 16384
+MAX_SCAN_ROWS = 100
+
+ROLL_PATTERN = re.compile(r"^\d{2}[A-Z]-\d{3,4}$")
 
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
 OUTPUT_DIR = os.path.join(UPLOAD_DIR, "output")
@@ -48,25 +52,135 @@ def column_to_letter(col):
     return letters
 
 
-def load_roster(ws):
+def normalize_roll_no(value):
+    """Normalize roll numbers: uppercase, strip spaces around/within."""
+    if value is None:
+        return ""
+    text = str(value).strip().upper()
+    text = re.sub(r"\s*-\s*", "-", text)
+    text = re.sub(r"\s+", "", text)
+    return text
+
+
+def looks_like_roll_no(value):
+    return bool(ROLL_PATTERN.match(normalize_roll_no(value)))
+
+
+def detect_first_data_row(ws, roll_col=ROLL_COL, fallback=FIRST_DATA_ROW):
+    """Find the first row that contains a student roll number in column B."""
+    for row in range(1, MAX_SCAN_ROWS + 1):
+        if looks_like_roll_no(ws.cell(row=row, column=roll_col).value):
+            return row
+    return fallback
+
+
+def levenshtein_distance(a, b):
+    if len(a) < len(b):
+        return levenshtein_distance(b, a)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a):
+        curr = [i + 1]
+        for j, cb in enumerate(b):
+            curr.append(min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (ca != cb)))
+        prev = curr
+    return prev[-1]
+
+
+def find_best_roster_roll(roll_no, roster_rolls, max_suffix_distance=1):
+    """Find the closest roster roll number, tolerating minor OCR digit errors."""
+    key = normalize_roll_no(roll_no)
+    if not key:
+        return None, False
+
+    roster_norm = [normalize_roll_no(r) for r in roster_rolls if r]
+    if key in roster_norm:
+        return key, False
+
+    for roster_roll in roster_norm:
+        if roster_roll in key or key in roster_roll:
+            return roster_roll, roster_roll != key
+
+    if "-" not in key:
+        return None, False
+
+    prefix, suffix = key.split("-", 1)
+    best_roll = None
+    best_dist = max_suffix_distance + 1
+    for roster_roll in roster_norm:
+        if "-" not in roster_roll:
+            continue
+        roster_prefix, roster_suffix = roster_roll.split("-", 1)
+        if prefix != roster_prefix:
+            continue
+        if suffix == roster_suffix:
+            return roster_roll, roster_roll != key
+        dist = levenshtein_distance(suffix, roster_suffix)
+        if dist < best_dist:
+            best_dist = dist
+            best_roll = roster_roll
+
+    if best_roll and best_dist <= max_suffix_distance:
+        return best_roll, True
+    return None, False
+
+
+def find_roll_row(roll_no, roll_to_row, max_suffix_distance=1):
+    """Match a roll number to a roster row with normalization and fuzzy fallback."""
+    key = normalize_roll_no(roll_no)
+    if not key:
+        return None
+
+    row_num = roll_to_row.get(key)
+    if row_num is not None:
+        return row_num
+
+    for roster_roll, row in roll_to_row.items():
+        if roster_roll in key or key in roster_roll:
+            return row
+
+    if "-" in key:
+        prefix, suffix = key.split("-", 1)
+        best_row = None
+        best_dist = max_suffix_distance + 1
+        for roster_roll, row in roll_to_row.items():
+            if "-" not in roster_roll:
+                continue
+            roster_prefix, roster_suffix = roster_roll.split("-", 1)
+            if prefix != roster_prefix:
+                continue
+            dist = levenshtein_distance(suffix, roster_suffix)
+            if dist < best_dist:
+                best_dist = dist
+                best_row = row
+        if best_row is not None and best_dist <= max_suffix_distance:
+            return best_row
+
+    return None
+
+
+def load_roster(ws, first_row=None):
     roll_to_row = {}
     name_to_row = {}
-    row = FIRST_DATA_ROW
+    if first_row is None:
+        first_row = detect_first_data_row(ws)
+    row = first_row
     while True:
         roll = ws.cell(row=row, column=ROLL_COL).value
         name = ws.cell(row=row, column=NAME_COL).value
         if roll is None and name is None:
             break
         if roll:
-            roll_to_row[str(roll).strip().upper()] = row
+            roll_to_row[normalize_roll_no(roll)] = row
         if name:
             name_to_row[str(name).strip().upper()] = row
         row += 1
-    return roll_to_row, name_to_row
+    return roll_to_row, name_to_row, first_row
 
 
 def count_roster_rows(ws):
-    roll_to_row, name_to_row = load_roster(ws)
+    roll_to_row, name_to_row, _ = load_roster(ws)
     return len(roll_to_row), len(name_to_row)
 
 
@@ -79,7 +193,10 @@ def validate_excel(excel_path):
     roll_count, name_count = count_roster_rows(ws)
     wb.close()
     if roll_count == 0:
-        raise ValueError("No student roll numbers found in column B (starting row 5)")
+        raise ValueError(
+            "No student roll numbers found in column B. "
+            "Roll numbers should look like 24F-0571."
+        )
     return roll_count, name_count
 
 
@@ -91,7 +208,7 @@ def validate_quiz_excel(excel_path):
         raise ValueError(
             f'Sheet "{QUIZ_SHEET_NAME}" not found in workbook. '
             f'Please create a sheet named "{QUIZ_SHEET_NAME}" with roll numbers in column B '
-            f'and names in column C, starting from row 5.'
+            f'and names in column C.'
         )
     ws = wb[QUIZ_SHEET_NAME]
     roll_count, name_count = count_roster_rows(ws)
@@ -99,7 +216,7 @@ def validate_quiz_excel(excel_path):
     if roll_count == 0:
         raise ValueError(
             f'No student roll numbers found in the "{QUIZ_SHEET_NAME}" sheet '
-            f'(column B, starting row 5).'
+            f'(column B). Roll numbers should look like 24F-0571.'
         )
     return roll_count, name_count
 
@@ -111,13 +228,13 @@ def update_excel(data, target_col, confirm_overwrite, excel_path):
         raise ValueError(f'Sheet "{SHEET_NAME}" not found in workbook')
 
     ws = wb[SHEET_NAME]
-    roll_to_row, name_to_row = load_roster(ws)
+    roll_to_row, name_to_row, first_row = load_roster(ws)
 
     if not confirm_overwrite:
         wb.close()
         return None, None, "not_confirmed", None
 
-    row = FIRST_DATA_ROW
+    row = first_row
     while True:
         roll = ws.cell(row=row, column=ROLL_COL).value
         name = ws.cell(row=row, column=NAME_COL).value
@@ -132,8 +249,7 @@ def update_excel(data, target_col, confirm_overwrite, excel_path):
     for entry in data["entries"]:
         row_num = None
         if "roll_no" in entry:
-            key = str(entry["roll_no"]).strip().upper()
-            row_num = roll_to_row.get(key)
+            row_num = find_roll_row(entry["roll_no"], roll_to_row)
         elif "name" in entry:
             key = str(entry["name"]).strip().upper()
             row_num = name_to_row.get(key)
@@ -181,10 +297,10 @@ def update_quiz_excel(entries, target_col, excel_path):
         raise ValueError(f'Sheet "{QUIZ_SHEET_NAME}" not found in workbook')
 
     ws = wb[QUIZ_SHEET_NAME]
-    roll_to_row, name_to_row = load_roster(ws)
+    roll_to_row, name_to_row, first_row = load_roster(ws)
 
     # Clear existing values in the target column
-    row = FIRST_DATA_ROW
+    row = first_row
     while True:
         roll = ws.cell(row=row, column=ROLL_COL).value
         name = ws.cell(row=row, column=NAME_COL).value
@@ -198,17 +314,11 @@ def update_quiz_excel(entries, target_col, excel_path):
 
     for entry in entries:
         row_num = None
-        roll_no = str(entry.get("roll_no", "")).strip().upper()
+        roll_no = entry.get("roll_no", "")
         name = str(entry.get("name", "")).strip().upper()
 
         if roll_no:
-            row_num = roll_to_row.get(roll_no)
-            # Try partial match if exact fails
-            if row_num is None:
-                for roster_roll, r in roll_to_row.items():
-                    if roster_roll in roll_no or roll_no in roster_roll:
-                        row_num = r
-                        break
+            row_num = find_roll_row(roll_no, roll_to_row)
 
         if row_num is None and name:
             row_num = name_to_row.get(name)
@@ -239,7 +349,7 @@ def get_roster_entries(excel_path):
         wb.close()
         return {"rolls": [], "names": []}
     ws = wb[SHEET_NAME]
-    roll_to_row, name_to_row = load_roster(ws)
+    roll_to_row, name_to_row, _ = load_roster(ws)
     wb.close()
     return {
         "rolls": list(roll_to_row.keys()),
@@ -254,7 +364,7 @@ def get_quiz_roster_entries(excel_path):
         wb.close()
         return {"rolls": [], "names": []}
     ws = wb[QUIZ_SHEET_NAME]
-    roll_to_row, name_to_row = load_roster(ws)
+    roll_to_row, name_to_row, _ = load_roster(ws)
     wb.close()
     return {
         "rolls": list(roll_to_row.keys()),

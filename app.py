@@ -6,7 +6,7 @@ from flask import Flask, render_template, request, jsonify, session, send_from_d
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import types, errors
 
 from excel_utils import (
     ensure_dirs,
@@ -21,6 +21,7 @@ from excel_utils import (
     UPLOAD_DIR,
     OUTPUT_DIR,
 )
+from extraction_utils import extract_marks_robust
 from pdf_processor import pdf_to_images
 from mcq_grader import (
     parse_answer_key,
@@ -75,129 +76,6 @@ def save_uploaded_pdf(pdf_file):
     return path, original
 
 
-def clean_json_response(text):
-    """Robustly extract JSON from a Gemini response that may be wrapped in markdown fences."""
-    text = text.strip()
-
-    # Strip markdown code fences: ```json ... ``` or ``` ... ```
-    if text.startswith("```"):
-        # Remove opening fence line
-        lines = text.split("\n", 1)
-        if len(lines) > 1:
-            text = lines[1]
-        else:
-            # Single-line fence like ```{...}```
-            text = text[3:]
-
-        # Remove the closing fence
-        if text.endswith("```"):
-            text = text[:-3]
-
-        text = text.strip()
-
-        # If first line is just the language tag (e.g. "json"), remove it
-        if text.lower().startswith("json"):
-            text = text[4:].strip()
-
-    return text
-
-
-def extract_marks(image_bytes, mime_type="image/jpeg"):
-    prompt = """You are an expert at reading handwritten documents. This image shows a 
-handwritten page listing student roll numbers next to their marks for one or more 
-assignments.
-
-IMPORTANT LAYOUT NOTE:
-- The page may have MULTIPLE assignment columns side by side (e.g. left half and 
-  right half, or multiple columns separated by a vertical line).
-- Each column/section is a SEPARATE assignment with its own heading.
-- A student's roll number may appear in MORE THAN ONE column with DIFFERENT marks.
-- You MUST read ALL columns/sections on the page.
-
-Roll numbers look like "23F-0527" or "23P-0566" (a batch code, dash, then digits).
-Marks are numbers (integers).
-
-Read every roll number and its corresponding mark from the page. Go through each 
-column/section from left to right, top to bottom.
-
-If a name is written instead of a roll number, include it under "name" instead 
-of "roll_no" for that entry.
-
-If the page has multiple assignment columns, group them. Use the column heading 
-as the assignment name if visible.
-
-Return ONLY valid JSON in this exact format, no extra text, no markdown fences:
-{
-  "assignments": [
-    {
-      "name": "Assignment 1",
-      "entries": [
-        {"roll_no": "23F-0527", "mark": 88},
-        {"roll_no": "23F-0538", "mark": 86}
-      ]
-    },
-    {
-      "name": "Assignment 2",
-      "entries": [
-        {"roll_no": "23F-0527", "mark": 87}
-      ]
-    }
-  ]
-}
-
-If there is only ONE assignment column on the page, still use the same format 
-with a single item in the "assignments" array.
-"""
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=[
-            prompt,
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-        ],
-    )
-    text = clean_json_response(response.text)
-    data = json.loads(text)
-
-    # Normalize: support both old flat format and new multi-assignment format
-    data = normalize_extraction(data)
-    return data
-
-
-def normalize_extraction(data):
-    """
-    Ensure the data is in the multi-assignment format:
-    {"assignments": [{"name": "...", "entries": [...]}]}
-    
-    Also supports the legacy flat format:
-    {"entries": [...]}
-    """
-    if "assignments" in data and isinstance(data["assignments"], list):
-        # Already in new format — validate each assignment has entries
-        for i, a in enumerate(data["assignments"]):
-            if "entries" not in a:
-                a["entries"] = []
-            if "name" not in a:
-                a["name"] = f"Assignment {i + 1}"
-        return data
-
-    if "entries" in data and isinstance(data["entries"], list):
-        # Legacy flat format — wrap into single assignment
-        return {
-            "assignments": [
-                {"name": "Assignment", "entries": data["entries"]}
-            ]
-        }
-
-    # Fallback: try to find any list of dicts that look like entries
-    for key, val in data.items():
-        if isinstance(val, list) and len(val) > 0 and isinstance(val[0], dict):
-            return {
-                "assignments": [
-                    {"name": "Assignment", "entries": val}
-                ]
-            }
-
-    raise ValueError("Could not parse marks from the AI response. Try a clearer photo.")
 
 
 @app.route("/")
@@ -277,7 +155,11 @@ def process():
         })
 
     # Extraction flow (confirm_overwrite = False)
+    roster_entries = get_roster_entries(excel_path)
+    roster_rolls = roster_entries.get("rolls", [])
+    roster_names = roster_entries.get("names", [])
     all_assignments = []
+    all_warnings = []
 
     for img_file in image_files:
         if not img_file.filename:
@@ -285,15 +167,22 @@ def process():
         image_bytes = img_file.read()
         mime_type = detect_image_mime(img_file.filename)
         try:
-            data = extract_marks(image_bytes, mime_type)
-        except json.JSONDecodeError:
-            return jsonify({"error": f"AI returned invalid data for {img_file.filename}. Try a clearer photo or try again."}), 500
-        except Exception as e:
+            result = extract_marks_robust(
+                client,
+                image_bytes,
+                mime_type,
+                roster_rolls=roster_rolls,
+                roster_names=roster_names,
+            )
+        except errors.ClientError:
+            traceback.print_exc()
+            return jsonify({"error": "Your Gemini API Key is invalid, expired, or missing. Please check your .env file."}), 500
+        except Exception:
             traceback.print_exc()
             return jsonify({"error": f"Failed to read marks from {img_file.filename}. Try a clearer photo."}), 500
 
-        assignments = data.get("assignments", [])
-        all_assignments.extend(assignments)
+        all_assignments.extend(result.get("assignments", []))
+        all_warnings.extend(result.get("warnings", []))
 
     if not all_assignments:
         return jsonify({"error": "No assignments could be extracted from the uploaded image(s)."}), 500
@@ -323,8 +212,6 @@ def process():
             "count": len(a.get("entries", [])),
         })
 
-    roster_entries = get_roster_entries(excel_path)
-
     return jsonify({
         "needs_confirmation": True,
         "assignments": preview_assignments,
@@ -332,6 +219,7 @@ def process():
         "roster_count": roll_count,
         "excel_name": excel_original,
         "column_letter": column_to_letter(target_col),
+        "warnings": list(dict.fromkeys(all_warnings)),
         "message": (
             "This will erase ALL existing marks in the selected column and "
             "replace them with only the entries from the chosen assignment. "
@@ -395,6 +283,9 @@ def process_mcq():
     try:
         pdf_bytes = pdf_file.read()
         results = process_class_pdf(pdf_bytes, answer_key_text, client)
+    except errors.ClientError as e:
+        traceback.print_exc()
+        return jsonify({"error": "Your Gemini API Key is invalid, expired, or missing. Please check your .env file."}), 500
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
