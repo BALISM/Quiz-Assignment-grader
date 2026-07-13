@@ -371,4 +371,4 @@ def confirm_mcq():
 
 if __name__ == "__main__":
     ensure_dirs()
-    app.run(debug=True)
+    app.run(debug=True, host='0.0.0.0')
