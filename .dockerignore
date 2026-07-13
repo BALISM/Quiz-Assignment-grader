@@ -1,0 +1,20 @@
+# Git
+.git
+.gitignore
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+venv/
+env/
+.venv/
+
+# Environment variables (Don't bundle secrets in your image!)
+.env
+
+# Large files or temp directories (adjust if necessary)
+check.zip
+extracted_marks.json
+uploads/
